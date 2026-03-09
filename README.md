@@ -23,7 +23,7 @@ Usage: node . <command> [options]
 Commands:
   patch    Patch HTTP Toolkit
   restore  Restore HTTP Toolkit
-  start    Start HTTP Toolkit with debug logs enabled
+  start    Start HTTP Toolkit
 
 Options:
       --version  Show version number                                   [boolean]
@@ -33,6 +33,18 @@ Options:
   -h, --help     Show this help message                                [boolean]
 
 You need at least one command before moving on
+```
+
+## Non-Interactive Patching
+
+You can set the `HTK_EMAIL` environment variable to skip the email prompt. This is useful for scripts and CI/CD pipelines.
+
+```sh
+# Windows (PowerShell)
+$env:HTK_EMAIL="your@email.com"; node . patch
+
+# Linux/macOS
+HTK_EMAIL=your@email.com node . patch
 ```
 
 ## Using with Proxy
@@ -49,11 +61,11 @@ You can also set the `PROXY` environment variable to use a proxy. For example, `
 
 ## How it works
 
-This tool simply creates a server *(at port 5067)* and acts as like a MITM proxy to intercept and download app files ([app.httptoolkit.tech](https://app.httptoolkit.tech)) and patches the `main.js` file to enable the Pro features. For more detailed information, see the [patch's source code](patch.js) or the [patcher](index.js) file.
+This tool simply creates a server *(at port 5067)* and acts as like a MITM proxy to intercept and download app files ([app.httptoolkit.tech](https://app.httptoolkit.tech)) and patches the `main.js` file to enable the Pro features. It also disables Electron's embedded ASAR integrity validation fuse to allow the modified archive to load. For more detailed information, see the [patch's source code](patch.js) or the [patcher](index.js) file.
 
 ***Tip**: You can also change the `PORT` environment variable to use a different port. For example, `PORT=8080 httptoolkit` or `PORT=8080 node . start`.*
 
-**Note**: This tool does not modify the HTTP Toolkit files. It only intercepts and modifies the files in memory (and saves the modified files to cache).
+**Note**: This tool modifies the `app.asar` file and the Electron binary fuse in your HTTP Toolkit installation. A backup (`app.asar.bak`) is created automatically and can be restored with `node . restore`.
 
 ## Requirements
 
@@ -70,6 +82,7 @@ This tool simply creates a server *(at port 5067)* and acts as like a MITM proxy
 - **Linux**: Try using `sudo` if you get permission errors
 - If you get an error like `No internet connection and file is not cached`, it means the patcher is unable to connect to the internet. Make sure you have an active internet connection and try again. If you are using a proxy, make sure proxy is working well.
 - If HTTP Toolkit does not start after patching, try updating your Node.js version to the latest version.
+- If you see `FATAL: Integrity check failed for asar archive`, the patcher should handle this automatically. If it persists, try restoring first (`node . restore`) and then patching again.
 - **macOS**: You may need to enable "App Management" for your terminal emulator in Privacy & Security if you get permission errors.
 
 ## Screenshot

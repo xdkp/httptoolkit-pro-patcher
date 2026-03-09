@@ -1,16 +1,29 @@
-const { HttpsProxyAgent } = require('https-proxy-agent')
-const axios = require('axios').default
-const electron = require('electron')
-const express = require('express')
-const fs = require('fs')
+const { createRequire: _createRequire } = await import('module')
+const _require = _createRequire(import.meta.url)
+const { HttpsProxyAgent } = _require('https-proxy-agent')
+const axios = _require('axios').default
+const _electron = _require('electron')
+const express = _require('express')
+const _fs = _require('fs')
+// path, os are already available from the host module
 
 function showPatchError(message) {
   console.error(message)
-  electron.dialog.showErrorBox('Patch Error', message + '\n\nPlease report this issue on the GitHub repository (github.com/XielQs/httptoolkit-pro-patcher)')
+  _electron.dialog.showErrorBox('Patch Error', message + '\n\nPlease report this issue on the GitHub repository (github.com/XielQs/httptoolkit-pro-patcher)')
 }
 
 const axiosInstance = axios.create({
   baseURL: 'https://app.httptoolkit.tech',
+  headers: {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Referer': 'https://app.httptoolkit.tech/',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'same-origin',
+    'Accept-Encoding': 'gzip, deflate, br',
+  },
   httpsAgent:
     globalProxy
       ? new HttpsProxyAgent(
@@ -21,21 +34,18 @@ const axiosInstance = axios.create({
       : undefined //? Use proxy if set (globalProxy is injected by the patcher)
 })
 
-const hasInternet = () => axiosInstance.head('/').then(() => true).catch(() => false)
+const hasInternet = () => axiosInstance.head('/', { validateStatus: () => true }).then(() => true).catch(() => false)
 
 const port = process.env.PORT || 5067
 const tempPath = path.join(os.tmpdir(), 'httptoolkit-patch')
 
 process.env.APP_URL = `http://localhost:${port}`
-console.log(`[Patcher] Selected temp path: ${tempPath}`)
 
-const app = express()
+const _app = express()
 
-app.disable('x-powered-by')
+_app.disable('x-powered-by')
 
-app.all('*', async (req, res) => {
-  console.log(`[Patcher] Request to: ${req.url}`)
-
+_app.all('/{*path}', async (req, res) => {
   let filePath = path.join(tempPath, new URL(req.url, process.env.APP_URL).pathname === '/' ? 'index.html' : new URL(req.url, process.env.APP_URL).pathname)
   if (['/view', '/intercept', '/settings', '/mock'].includes(new URL(req.url, process.env.APP_URL).pathname)) {
     filePath += '.html'
@@ -44,52 +54,42 @@ app.all('*', async (req, res) => {
   //? Prevent loading service worker to avoid caching issues
   if (new URL(req.url, process.env.APP_URL).pathname === '/ui-update-worker.js') return res.status(404).send('Not found')
 
-  if (!fs.existsSync(tempPath)) {
-    console.log(`[Patcher] Temp path not found, creating: ${tempPath}`)
-    fs.mkdirSync(tempPath)
-  }
+  if (!_fs.existsSync(tempPath)) _fs.mkdirSync(tempPath)
 
-  if (!(await hasInternet())) {
-    console.log(`[Patcher] No internet connection, trying to serve directly from temp path`)
-    if (fs.existsSync(filePath)) {
-      console.log(`[Patcher] Serving from temp path: ${filePath}`)
-      res.sendFile(filePath)
-    } else {
-      console.log(`[Patcher] File not found in temp path: ${filePath}`)
-      res.status(404).send('No internet connection and file is not cached')
-    }
+  const _inet = await hasInternet()
+  if (!_inet) {
+    if (_fs.existsSync(filePath)) res.sendFile(filePath)
+    else res.status(404).send('No internet connection and file is not cached')
     return
   }
 
   try {
-    if (fs.existsSync(filePath)) { //? Check if file exists in temp path
+    if (_fs.existsSync(filePath)) { //? Check if file exists in temp path
       try {
         const remoteDate = await axiosInstance.head(req.url).then(res => new Date(res.headers['last-modified']))
-        if (remoteDate < new Date(fs.statSync(filePath).mtime)) {
-          console.log(`[Patcher] File not changed, serving from temp path`)
+        if (remoteDate < new Date(_fs.statSync(filePath).mtime)) {
           res.sendFile(filePath)
           return
         }
       } catch (e) {
         console.error(`[Patcher] [ERR] Failed to fetch remote file date`, e)
       }
-    } else console.log(`[Patcher] File not found in temp path, downloading`)
+    }
 
     const remoteFile = await axiosInstance.get(req.url, { responseType: 'arraybuffer' })
 
     for (const [key, value] of Object.entries(remoteFile.headers)) res.setHeader(key, value)
 
     const recursiveMkdir = dir => {
-      if (!fs.existsSync(dir)) {
+      if (!_fs.existsSync(dir)) {
         recursiveMkdir(path.dirname(dir))
-        fs.mkdirSync(dir)
+        _fs.mkdirSync(dir)
       }
     }
 
     recursiveMkdir(path.dirname(filePath))
     let data = remoteFile.data
     if (new URL(req.url, process.env.APP_URL).pathname === '/main.js') { //? Patch main.js
-      console.log(`[Patcher] Patching main.js`)
       res.setHeader('Cache-Control', 'no-store') //? Prevent caching
 
       data = data.toString()
@@ -106,6 +106,8 @@ app.all('*', async (req, res) => {
         else {
           patched = `const user=${JSON.stringify({
             email, //? Injected by the patcher
+            banned: false,
+            featureFlags: ['raw-tunnels', 'arc-browser'],
             subscription: {
               status: 'active',
               quanity: 1,
@@ -119,12 +121,10 @@ app.all('*', async (req, res) => {
             }
           })};user.subscription.expiry=new Date(user.subscription.expiry);` + patched
           data = patched
-          console.log(`[Patcher] main.js patched`)
         }
       }
     }
-    fs.writeFileSync(filePath, data)
-    console.log(`[Patcher] File downloaded and saved: ${filePath}`)
+    _fs.writeFileSync(filePath, data)
     res.sendFile(filePath)
   } catch (e) {
     console.error(`[Patcher] [ERR] Failed to fetch remote file: ${filePath}`, e)
@@ -132,18 +132,18 @@ app.all('*', async (req, res) => {
   }
 })
 
-app.listen(port, () => console.log(`[Patcher] Server listening on port ${port}`))
+_app.listen(port)
 
-electron.app.on('ready', () => {
+_electron.app.on('ready', () => {
   //? Patching CORS headers to allow requests from localhost
-  electron.session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+  _electron.session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
     //* Blocking unwanted requests to prevent tracking
     const blockedHosts = ['events.httptoolkit.tech']
     if (blockedHosts.includes(new URL(details.url).hostname) || details.url.includes('sentry')) return callback({ cancel: true })
     details.requestHeaders.Origin = 'https://app.httptoolkit.tech'
     callback({ requestHeaders: details.requestHeaders })
   })
-  electron.session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+  _electron.session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     details.responseHeaders['Access-Control-Allow-Origin'] = [`http://localhost:${port}`]
     delete details.responseHeaders['access-control-allow-origin']
     callback({ responseHeaders: details.responseHeaders })
@@ -151,4 +151,4 @@ electron.app.on('ready', () => {
 })
 
 //? Disable caching for all requests
-electron.app.commandLine.appendSwitch('disable-http-cache')
+_electron.app.commandLine.appendSwitch('disable-http-cache')

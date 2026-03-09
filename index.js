@@ -22,7 +22,7 @@ const argv = await yargs(process.argv.slice(2))
     type: 'string'
   })
   .command('restore', 'Restore HTTP Toolkit')
-  .command('start', 'Start HTTP Toolkit with debug logs enabled')
+  .command('start', 'Start HTTP Toolkit')
   .demandCommand(1, 'You need at least one command before moving on')
   .alias('h', 'help')
   .describe('help', 'Show this help message')
@@ -155,12 +155,16 @@ const patchApp = async () => {
   }
   const data = fs.readFileSync(indexPath, 'utf-8')
   ;['SIGINT', 'SIGTERM'].forEach(signal => process.off(signal, cleanUp))
-  const { email } = await prompts({
-    type: 'text',
-    name: 'email',
-    message: 'Enter a email for the pro plan',
-    validate: value => value.includes('@') || 'Invalid email'
-  })
+  let email = process.env.HTK_EMAIL
+  if (!email) {
+    const result = await prompts({
+      type: 'text',
+      name: 'email',
+      message: 'Enter a email for the pro plan',
+      validate: value => value.includes('@') || 'Invalid email'
+    })
+    email = result.email
+  }
   if (!email || typeof email !== 'string') {
     console.error(chalk.redBright('[-] Email not provided'))
     await cleanUp()
@@ -179,7 +183,7 @@ const patchApp = async () => {
   console.log(chalk.greenBright('[+] Patched index.js'))
   console.log(chalk.yellowBright('[+] Installing dependencies...'))
   try {
-    const proc = spawn('npm install express axios', { cwd: tempPath, stdio: 'inherit', shell: true })
+    const proc = spawn('npm install express axios https-proxy-agent', { cwd: tempPath, stdio: 'inherit', shell: true })
     activeProcesses.push(proc)
     await new Promise(resolve =>
       proc.on('close', resolve)
@@ -196,6 +200,31 @@ const patchApp = async () => {
   console.log(chalk.yellowBright('[+] Building app...'))
   await createPackage(tempPath, filePath)
   rm(tempPath)
+
+  // Disable Electron ASAR integrity validation fuse
+  const exeName = isWin ? 'HTTP Toolkit.exe' : isMac ? 'HTTP Toolkit' : 'httptoolkit'
+  const exePath = path.join(appPath, '..', isMac ? 'MacOS' : '', exeName)
+  if (fs.existsSync(exePath)) {
+    const exeBuffer = fs.readFileSync(exePath)
+    const sentinel = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX')
+    const sentinelIdx = exeBuffer.indexOf(sentinel)
+    if (sentinelIdx !== -1) {
+      // Layout: sentinel(32) + version(1) + fuseCount(1) + fuses(N)
+      // Fuse 4 = EnableEmbeddedAsarIntegrityValidation
+      const fuseOffset = sentinelIdx + 32 + 2 + 4
+      if (exeBuffer[fuseOffset] === 0x31) { // '1' = enabled
+        console.log(chalk.yellowBright('[+] Disabling ASAR integrity check...'))
+        exeBuffer[fuseOffset] = 0x30 // '0' = disabled
+        fs.writeFileSync(exePath, exeBuffer)
+        console.log(chalk.greenBright('[+] ASAR integrity check disabled'))
+      } else {
+        console.log(chalk.yellowBright('[!] ASAR integrity check already disabled'))
+      }
+    } else {
+      console.log(chalk.yellowBright('[!] Electron fuse sentinel not found, skipping'))
+    }
+  }
+
   console.log(chalk.greenBright('[+] HTTP Toolkit patched successfully'))
 }
 
@@ -211,6 +240,23 @@ switch (argv._[0]) {
       else {
         fs.copyFileSync(path.join(appPath, 'app.asar.bak'), path.join(appPath, 'app.asar'))
         console.log(chalk.greenBright('[+] HTTP Toolkit restored'))
+
+        // Re-enable Electron ASAR integrity validation fuse
+        const exeName = isWin ? 'HTTP Toolkit.exe' : isMac ? 'HTTP Toolkit' : 'httptoolkit'
+        const exePath = path.join(appPath, '..', isMac ? 'MacOS' : '', exeName)
+        if (fs.existsSync(exePath)) {
+          const exeBuffer = fs.readFileSync(exePath)
+          const sentinel = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX')
+          const sentinelIdx = exeBuffer.indexOf(sentinel)
+          if (sentinelIdx !== -1) {
+            const fuseOffset = sentinelIdx + 32 + 2 + 4
+            if (exeBuffer[fuseOffset] === 0x30) { // '0' = disabled
+              exeBuffer[fuseOffset] = 0x31 // '1' = enabled
+              fs.writeFileSync(exePath, exeBuffer)
+              console.log(chalk.greenBright('[+] ASAR integrity check re-enabled'))
+            }
+          }
+        }
       }
       rm(path.join(os.tmpdir(), 'httptoolkit-patch'))
     } catch (e) {
