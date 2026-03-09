@@ -77,13 +77,29 @@ This tool simply creates a server *(at port 5067)* and acts as like a MITM proxy
 - **Linux**: ✔
 - **macOS**: ✔
 
+## macOS Notes
+
+macOS has extra security layers that the patcher handles automatically:
+
+1. **`/Applications` is not directly writable** — the patcher automatically copies `HTTP Toolkit.app` to `~/Applications/HTTP Toolkit.app` (your personal Applications folder) where you have full write access. No `sudo` needed.
+2. **Electron ASAR integrity fuse** — on macOS the fuse byte lives inside the `Electron Framework` binary (not the main stub). The patcher finds and disables it automatically so Electron doesn't crash when loading the modified `app.asar`.
+3. **Code signature** — after modifying the binaries the original Apple signature is broken. The patcher re-signs the entire bundle bottom-up with an ad-hoc signature so macOS accepts it.
+4. **"App is damaged" warning** — this happens if Gatekeeper quarantines the app. The patcher avoids this by using `ditto --norsrc` when copying, which strips quarantine attributes. If you still see the warning, run:
+   ```sh
+   xattr -rd com.apple.quarantine ~/Applications/HTTP\ Toolkit.app
+   ```
+
+**After patching, launch from `~/Applications/HTTP Toolkit.app`** (not `/Applications`), or run:
+```sh
+node . start
+```
+
 ## Known Issues
 
 - **Linux**: Try using `sudo` if you get permission errors
 - If you get an error like `No internet connection and file is not cached`, it means the patcher is unable to connect to the internet. Make sure you have an active internet connection and try again. If you are using a proxy, make sure proxy is working well.
 - If HTTP Toolkit does not start after patching, try updating your Node.js version to the latest version.
 - If you see `FATAL: Integrity check failed for asar archive`, the patcher should handle this automatically. If it persists, try restoring first (`node . restore`) and then patching again.
-- **macOS**: You may need to enable "App Management" for your terminal emulator in Privacy & Security if you get permission errors.
 
 ## Screenshot
 

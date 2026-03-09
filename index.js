@@ -1,5 +1,5 @@
 // @ts-check
-import { spawn } from 'child_process'
+import { spawn, execFileSync } from 'child_process'
 import { extractAll, createPackage } from '@electron/asar'
 import prompts from 'prompts'
 import yargs from 'yargs'
@@ -37,12 +37,16 @@ const isMac = process.platform === 'darwin'
 const getAppPath = () => {
   if (argv.path) return argv.path.endsWith(isMac ? '/Resources' : '/resources') ? argv.path : path.join(argv.path, isMac ? '/Resources' : '/resources')
   if (isWin) return path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'httptoolkit', 'resources')
-  if (isMac) return '/Applications/HTTP Toolkit.app/Contents/Resources'
+  if (isMac) {
+    const userPath = path.join(os.homedir(), 'Applications', 'HTTP Toolkit.app', 'Contents', 'Resources')
+    if (fs.existsSync(path.join(userPath, 'app.asar'))) return userPath
+    return '/Applications/HTTP Toolkit.app/Contents/Resources'
+  }
   if (fs.existsSync('/opt/HTTP Toolkit/resources')) return '/opt/HTTP Toolkit/resources'
   return '/opt/httptoolkit/resources'
 }
 
-const appPath = getAppPath()
+let appPath = getAppPath()
 
 const isSudo = !isWin && (process.getuid || (() => process.env.SUDO_UID ? 0 : null))() === 0
 
@@ -74,6 +78,71 @@ const canWrite = (/** @type {string} */ dirPath) => {
   } catch {
     return false
   }
+}
+
+const macCopyToUserApps = () => {
+  const srcBundle = path.dirname(path.dirname(appPath))
+  const destDir = path.join(os.homedir(), 'Applications')
+  const destBundle = path.join(destDir, path.basename(srcBundle))
+  if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true })
+  if (fs.existsSync(destBundle)) fs.rmSync(destBundle, { recursive: true, force: true })
+  console.log(chalk.yellowBright(`[+] Copying app to ${chalk.bold(destBundle)} (user writable location)...`))
+  execFileSync('ditto', ['--norsrc', srcBundle, destBundle])
+  return path.join(destBundle, 'Contents', 'Resources')
+}
+
+const patchElectronFuse = (paths, enable) => {
+  const sentinel = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX')
+  for (const p of paths) {
+    if (!p || !fs.existsSync(p)) continue
+    const buf = fs.readFileSync(p)
+    const idx = buf.indexOf(sentinel)
+    if (idx === -1) continue
+    const fuseOffset = idx + 32 + 2 + 4
+    const target = enable ? 0x31 : 0x30
+    if (buf[fuseOffset] === target) {
+      console.log(chalk.yellowBright(`[!] ASAR integrity check already ${enable ? 'enabled' : 'disabled'}`))
+    } else {
+      console.log(chalk.yellowBright(`[+] ${enable ? 'Enabling' : 'Disabling'} ASAR integrity check...`))
+      buf[fuseOffset] = target
+      fs.writeFileSync(p, buf)
+      console.log(chalk.greenBright(`[+] ASAR integrity check ${enable ? 'enabled' : 'disabled'}`))
+    }
+    return
+  }
+  console.log(chalk.yellowBright('[!] Electron fuse sentinel not found, skipping'))
+}
+
+const macResign = (appBundle) => {
+  if (!isMac) return
+  console.log(chalk.yellowBright('[+] Re-signing app for macOS...'))
+  const sign = (target) => {
+    try { execFileSync('codesign', ['--force', '--sign', '-', target]) } catch { /* skip */ }
+  }
+  const signDylibs = (dir) => {
+    if (!fs.existsSync(dir)) return
+    for (const entry of fs.readdirSync(dir)) {
+      const full = path.join(dir, entry)
+      if (fs.lstatSync(full).isDirectory()) signDylibs(full)
+      else if (entry.endsWith('.dylib') || entry.endsWith('.so')) sign(full)
+    }
+  }
+  signDylibs(appBundle)
+  const fw = path.join(appBundle, 'Contents', 'Frameworks', 'Electron Framework.framework')
+  sign(path.join(fw, 'Versions', 'A', 'Electron Framework'))
+  sign(fw)
+  const fwDir = path.join(appBundle, 'Contents', 'Frameworks')
+  if (fs.existsSync(fwDir)) {
+    for (const entry of fs.readdirSync(fwDir)) {
+      if (entry.endsWith('.app')) sign(path.join(fwDir, entry))
+    }
+  }
+  const macosDir = path.join(appBundle, 'Contents', 'MacOS')
+  if (fs.existsSync(macosDir)) {
+    for (const entry of fs.readdirSync(macosDir)) sign(path.join(macosDir, entry))
+  }
+  sign(appBundle)
+  console.log(chalk.greenBright('[+] App re-signed'))
 }
 
 /** @type {Array<import('child_process').ChildProcess>} */
@@ -109,7 +178,7 @@ const cleanUp = async () => {
 }
 
 const patchApp = async () => {
-  const filePath = path.join(appPath, 'app.asar')
+  let filePath = path.join(appPath, 'app.asar')
   const tempPath = path.join(os.tmpdir(), 'httptoolkit-patcher-temp')
 
   if (fs.readFileSync(filePath).includes('Injected by HTTP Toolkit Patcher')) {
@@ -120,8 +189,13 @@ const patchApp = async () => {
   console.log(chalk.blueBright('[+] Started patching app...'))
 
   if (!canWrite(filePath)) {
-    console.error(chalk.redBright(`[-] Insufficient permissions to write to ${chalk.bold(filePath)}, try running ${!isWin ? 'with sudo' : 'node as administrator'}`))
-    process.exit(1)
+    if (isMac) {
+      appPath = macCopyToUserApps()
+      filePath = path.join(appPath, 'app.asar')
+    } else {
+      console.error(chalk.redBright(`[-] Insufficient permissions to write to ${chalk.bold(filePath)}, try running ${!isWin ? 'with sudo' : 'node as administrator'}`))
+      process.exit(1)
+    }
   }
 
   if (globalProxy) {
@@ -202,29 +276,13 @@ const patchApp = async () => {
   rm(tempPath)
 
   // Disable Electron ASAR integrity validation fuse
+  // On macOS the fuse lives in Electron Framework, not the main stub
   const exeName = isWin ? 'HTTP Toolkit.exe' : isMac ? 'HTTP Toolkit' : 'httptoolkit'
   const exePath = path.join(appPath, '..', isMac ? 'MacOS' : '', exeName)
-  if (fs.existsSync(exePath)) {
-    const exeBuffer = fs.readFileSync(exePath)
-    const sentinel = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX')
-    const sentinelIdx = exeBuffer.indexOf(sentinel)
-    if (sentinelIdx !== -1) {
-      // Layout: sentinel(32) + version(1) + fuseCount(1) + fuses(N)
-      // Fuse 4 = EnableEmbeddedAsarIntegrityValidation
-      const fuseOffset = sentinelIdx + 32 + 2 + 4
-      if (exeBuffer[fuseOffset] === 0x31) { // '1' = enabled
-        console.log(chalk.yellowBright('[+] Disabling ASAR integrity check...'))
-        exeBuffer[fuseOffset] = 0x30 // '0' = disabled
-        fs.writeFileSync(exePath, exeBuffer)
-        console.log(chalk.greenBright('[+] ASAR integrity check disabled'))
-      } else {
-        console.log(chalk.yellowBright('[!] ASAR integrity check already disabled'))
-      }
-    } else {
-      console.log(chalk.yellowBright('[!] Electron fuse sentinel not found, skipping'))
-    }
-  }
+  const electronFwPath = isMac ? path.join(appPath, '..', 'Frameworks', 'Electron Framework.framework', 'Versions', 'A', 'Electron Framework') : null
+  patchElectronFuse([electronFwPath, exePath], false)
 
+  if (isMac) macResign(path.dirname(path.dirname(appPath)))
   console.log(chalk.greenBright('[+] HTTP Toolkit patched successfully'))
 }
 
@@ -244,19 +302,9 @@ switch (argv._[0]) {
         // Re-enable Electron ASAR integrity validation fuse
         const exeName = isWin ? 'HTTP Toolkit.exe' : isMac ? 'HTTP Toolkit' : 'httptoolkit'
         const exePath = path.join(appPath, '..', isMac ? 'MacOS' : '', exeName)
-        if (fs.existsSync(exePath)) {
-          const exeBuffer = fs.readFileSync(exePath)
-          const sentinel = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX')
-          const sentinelIdx = exeBuffer.indexOf(sentinel)
-          if (sentinelIdx !== -1) {
-            const fuseOffset = sentinelIdx + 32 + 2 + 4
-            if (exeBuffer[fuseOffset] === 0x30) { // '0' = disabled
-              exeBuffer[fuseOffset] = 0x31 // '1' = enabled
-              fs.writeFileSync(exePath, exeBuffer)
-              console.log(chalk.greenBright('[+] ASAR integrity check re-enabled'))
-            }
-          }
-        }
+        const electronFwPath = isMac ? path.join(appPath, '..', 'Frameworks', 'Electron Framework.framework', 'Versions', 'A', 'Electron Framework') : null
+        patchElectronFuse([electronFwPath, exePath], true)
+        if (isMac) macResign(path.dirname(path.dirname(appPath)))
       }
       rm(path.join(os.tmpdir(), 'httptoolkit-patch'))
     } catch (e) {
@@ -273,7 +321,7 @@ switch (argv._[0]) {
     try {
       const command =
         isWin ? `"${path.resolve(appPath, '..', 'HTTP Toolkit.exe')}"`
-        : isMac ? 'open -a "HTTP Toolkit"'
+        : isMac ? `open "${path.dirname(path.dirname(appPath))}"`
         : 'httptoolkit'
       const proc = spawn(command, { stdio: 'inherit', shell: true })
       proc.on('close', code => process.exit(code))
