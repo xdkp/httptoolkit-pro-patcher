@@ -134,11 +134,41 @@ _app.all('/{*path}', async (req, res) => {
 
 _app.listen(port)
 
+//? Disable auto-updater — intercept electron-updater npm package before it loads
+try {
+  const _Module = _require('module')
+  const _origLoad = _Module._load
+  const _noopUpdater = {
+    autoUpdater: {
+      setFeedURL: () => {},
+      checkForUpdates: () => Promise.resolve(null),
+      checkForUpdatesAndNotify: () => Promise.resolve(null),
+      downloadUpdate: () => Promise.resolve(null),
+      quitAndInstall: () => {},
+      on: () => _noopUpdater.autoUpdater,
+      once: () => _noopUpdater.autoUpdater,
+      removeListener: () => _noopUpdater.autoUpdater,
+      logger: null,
+    }
+  }
+  _Module._load = function (request, parent, isMain) {
+    if (request === 'electron-updater') return _noopUpdater
+    return _origLoad.call(this, request, parent, isMain)
+  }
+} catch (e) {}
+
+//? Disable built-in Electron autoUpdater as fallback
+try {
+  _electron.autoUpdater.setFeedURL = () => {}
+  _electron.autoUpdater.checkForUpdates = () => {}
+  _electron.autoUpdater.quitAndInstall = () => {}
+} catch (e) {}
+
 _electron.app.on('ready', () => {
   //? Patching CORS headers to allow requests from localhost
   _electron.session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    //* Blocking unwanted requests to prevent tracking
-    const blockedHosts = ['events.httptoolkit.tech']
+    //* Blocking unwanted requests to prevent tracking and auto-updates
+    const blockedHosts = ['events.httptoolkit.tech', 'update.electronjs.org']
     if (blockedHosts.includes(new URL(details.url).hostname) || details.url.includes('sentry')) return callback({ cancel: true })
     details.requestHeaders.Origin = 'https://app.httptoolkit.tech'
     callback({ requestHeaders: details.requestHeaders })
