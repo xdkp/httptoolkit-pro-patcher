@@ -119,7 +119,7 @@ _app.all('/{*path}', async (req, res) => {
               canManageSubscription: true,
               updateBillingDetailsUrl: 'https://github.com/IPTVmanreal/httptoolkit-pro-patcher',
             }
-          })};user.subscription.expiry=new Date(user.subscription.expiry);` + patched
+          })};user.subscription.expiry=new Date(user.subscription.expiry);user.isPaidUser=()=>true;user.userHasSubscription=()=>true;` + patched
           data = patched
         }
       }
