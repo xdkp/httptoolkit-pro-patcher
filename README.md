@@ -28,8 +28,8 @@ Commands:
 Options:
       --version  Show version number                                   [boolean]
   -p, --proxy    Specify a global proxy (only http/https supported)     [string]
-  -P, --path     Specify the path to the HTTP Toolkit folder (auto-detected by d
-                 efault)                                                [string]
+  -P, --path     Specify the path to the HTTP Toolkit folder (auto-detected by
+                 default)                                                [string]
   -h, --help     Show this help message                                [boolean]
 
 You need at least one command before moving on
@@ -47,6 +47,33 @@ $env:HTK_EMAIL="your@email.com"; node . patch
 HTK_EMAIL=your@email.com node . patch
 ```
 
+## Windows Auto-Elevation
+
+When running `node . patch` on Windows, the patcher automatically detects if it needs admin privileges (e.g. HTTP Toolkit is installed in `C:\Program Files\`) and prompts a **UAC elevation dialog**. Just click **Yes** to allow — the patcher re-launches itself elevated and patches in one step. No need to manually open an admin terminal.
+
+To disable auto-elevation (e.g. for CI/CD or if you're already running elevated):
+
+```sh
+HTK_NO_ELEVATE=1 node . patch
+```
+
+## Auto-Detection of Install Path
+
+The patcher automatically scans all common HTTP Toolkit install locations per platform — no need to specify `--path` manually in most cases:
+
+- **Windows**: `%LOCALAPPDATA%\Programs\httptoolkit`, `%PROGRAMFILES%\HTTP Toolkit`, `%PROGRAMFILES(X86)%\HTTP Toolkit`
+- **macOS**: `~/Applications/HTTP Toolkit.app`, `/Applications/HTTP Toolkit.app`
+- **Linux (deb/rpm/AUR)**: `/opt/HTTP Toolkit`, `/opt/httptoolkit`, `/usr/lib/httptoolkit`, `~/.local/share/httptoolkit`
+- **Linux (Snap)**: `/snap/httptoolkit/current`, `~/snap/httptoolkit/current`
+- **Linux (Flatpak)**: `~/.local/share/flatpak/exports/share/HTTP Toolkit`, `/var/lib/flatpak/exports/share/HTTP Toolkit`
+- **Linux (AppImage)**: Auto-detects mounted AppImage at `/tmp/.mount_*` (read-only — see [Linux Notes](#linux-notes) below)
+
+If your install is in a non-standard location, use `--path`:
+
+```sh
+node . patch --path "D:/MyApps/HTTP Toolkit"
+```
+
 ## Using with Proxy
 
 If you want to add a proxy to the patcher, you can set the use the `--proxy` option. For example, `node . patch --proxy http://x.x.x.x:8080`.
@@ -61,11 +88,13 @@ You can also set the `PROXY` environment variable to use a proxy. For example, `
 
 ## How it works
 
-This tool simply creates a server *(at port 5067)* and acts as like a MITM proxy to intercept and download app files ([app.httptoolkit.tech](https://app.httptoolkit.tech)) and patches the `main.js` file to enable the Pro features. It also disables Electron's embedded ASAR integrity validation fuse to allow the modified archive to load. For more detailed information, see the [patch's source code](patch.js) or the [patcher](index.js) file.
+This tool creates a local server *(at port 5067)* that acts as a MITM proxy to intercept and download app files from [app.httptoolkit.tech](https://app.httptoolkit.tech), then patches the `main.js` file to enable the Pro features.
+
+It also disables Electron's **Embedded ASAR Integrity Validation** fuse (fuse index 4) in the binary by parsing the Electron fuse wire format — reading the sentinel, version, count, and targeting the correct fuse byte regardless of Electron version. A backup (`app.asar.bak`) is created automatically.
+
+For more detailed information, see the [patch's source code](patch.js) or the [patcher](index.js) file.
 
 ***Tip**: You can also change the `PORT` environment variable to use a different port. For example, `PORT=8080 httptoolkit` or `PORT=8080 node . start`.*
-
-**Note**: This tool modifies the `app.asar` file and the Electron binary fuse in your HTTP Toolkit installation. A backup (`app.asar.bak`) is created automatically and can be restored with `node . restore`.
 
 ## Requirements
 
@@ -73,8 +102,8 @@ This tool simply creates a server *(at port 5067)* and acts as like a MITM proxy
 
 ## Compatibility
 
-- **Windows**: ✔
-- **Linux**: ✔
+- **Windows**: ✔ (auto-elevation for Program Files installs)
+- **Linux**: ✔ (deb, rpm, Arch AUR, Snap, Flatpak, AppImage, Wayland)
 - **macOS**: ✔
 
 ## macOS Notes
@@ -94,12 +123,41 @@ macOS has extra security layers that the patcher handles automatically:
 node . start
 ```
 
+## Linux Notes
+
+### Package formats
+
+HTTP Toolkit is distributed for Linux in multiple formats. The patcher auto-detects all of them:
+
+- **DEB / RPM / Arch (AUR)** — installed to `/opt/HTTP Toolkit` or `/usr/lib/httptoolkit`. May need `sudo` to write: `sudo node . patch`
+- **Snap** — installed to `/snap/httptoolkit/current`. Snap packages are read-only by design; you'll need to use `--path` pointing to an extracted copy, or patch the Snap's writable data directory.
+- **Flatpak** — installed to `~/.local/share/flatpak` or `/var/lib/flatpak`. Same read-only concern as Snap; extract the app manually and use `--path`.
+- **AppImage** — mounts read-only at `/tmp/.mount_HTTPT_*` at runtime. To patch an AppImage:
+  1. Extract it: `./HTTP-Toolkit-*.AppImage --appimage-extract`
+  2. Patch the extracted `squashfs-root/resources` folder: `node . patch --path ./squashfs-root`
+  3. Repackage or run from the extracted directory.
+
+### Wayland support
+
+When running `node . start` on a Wayland session, the patcher automatically passes `--ozone-platform=wayland` to HTTP Toolkit for native Wayland rendering (instead of XWayland). This is detected via `WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland`.
+
+To manually override:
+
+```sh
+# Force Wayland
+node . start -- --ozone-platform=wayland
+
+# Force X11
+node . start -- --ozone-platform=x11
+```
+
 ## Known Issues
 
-- **Linux**: Try using `sudo` if you get permission errors
+- **Linux (deb/rpm)**: Try using `sudo` if you get permission errors: `sudo node . patch`
+- **Linux (Snap/Flatpak)**: Package mounts are read-only. Extract the app first and use `--path`.
+- **AppImage**: Cannot be patched in-place. Extract with `--appimage-extract`, patch, then repackage.
 - If you get an error like `No internet connection and file is not cached`, it means the patcher is unable to connect to the internet. Make sure you have an active internet connection and try again. If you are using a proxy, make sure proxy is working well.
 - If HTTP Toolkit does not start after patching, try updating your Node.js version to the latest version.
-- If you see `FATAL: Integrity check failed for asar archive`, the patcher should handle this automatically. If it persists, try restoring first (`node . restore`) and then patching again.
 
 ## Screenshot
 
