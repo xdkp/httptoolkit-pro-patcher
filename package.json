@@ -10,7 +10,7 @@
   "author": "XielQ",
   "license": "MIT",
   "dependencies": {
-    "@electron/asar": "^4.0.1",
+    "@electron/asar": "^4.2.0",
     "chalk": "^5.6.2",
     "prompts": "^2.4.2",
     "yargs": "^18.0.0"

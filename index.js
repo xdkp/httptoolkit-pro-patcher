@@ -98,7 +98,7 @@ const patchElectronFuse = (paths, enable) => {
     const buf = fs.readFileSync(p)
     const idx = buf.indexOf(sentinel)
     if (idx === -1) continue
-    const fuseOffset = idx + 32 + 2 + 4
+    const fuseOffset = idx + 32 + 2 + 3
     const target = enable ? 0x31 : 0x30
     if (buf[fuseOffset] === target) {
       console.log(chalk.yellowBright(`[!] ASAR integrity check already ${enable ? 'enabled' : 'disabled'}`))
